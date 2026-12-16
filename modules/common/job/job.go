@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/pod"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
@@ -66,7 +67,7 @@ func (j *Job) createJob(
 ) (ctrl.Result, error) {
 	job := &batchv1.Job{}
 	job.ObjectMeta = j.expectedJob.ObjectMeta
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), job, func() error {
+	op, err := ensure.CreateOrPatch(ctx, h.GetClient(), job, func() error {
 		job.Spec = j.expectedJob.Spec
 		job.Annotations = util.MergeStringMaps(job.Annotations, map[string]string{hashAnnotationName: j.hash})
 		err := controllerutil.SetControllerReference(h.GetBeforeObject(), job, h.GetScheme())
@@ -190,7 +191,7 @@ func (j *Job) DoJob(
 func (j *Job) updateTTL(ctx context.Context, h *helper.Helper) (ctrl.Result, error) {
 	job := &batchv1.Job{}
 	job.ObjectMeta = j.expectedJob.ObjectMeta
-	_, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), job, func() error {
+	_, err := ensure.CreateOrPatch(ctx, h.GetClient(), job, func() error {
 		job.Spec.TTLSecondsAfterFinished = j.expectedJob.Spec.TTLSecondsAfterFinished
 		return nil
 	})

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/env"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
@@ -80,7 +81,7 @@ func createOrPatchConfigMap(
 	}
 
 	// create or update the CM
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), configMap, func() error {
+	op, err := ensure.CreateOrPatch(ctx, h.GetClient(), configMap, func() error {
 		configMap.Labels = util.MergeStringMaps(configMap.Labels, cm.Labels)
 		// add data from templates
 		renderedTemplateData, err := util.GetTemplateData(cm)
@@ -235,7 +236,7 @@ func CreateOrPatchRawConfigMap(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), configMap, func() error {
+	op, err := ensure.CreateOrPatch(ctx, h.GetClient(), configMap, func() error {
 		configMap.Annotations = util.MergeStringMaps(configMap.Annotations, cm.Annotations)
 		configMap.Labels = util.MergeStringMaps(configMap.Labels, cm.Labels)
 		configMap.Data = cm.Data

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
 	policyv1 "k8s.io/api/policy/v1"
@@ -87,7 +88,7 @@ func (p *PDB) CreateOrPatch(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), pdb, func() error {
+	op, err := ensure.CreateOrPatch(ctx, h.GetClient(), pdb, func() error {
 		pdb.Labels = util.MergeStringMaps(pdb.Labels, p.pdb.Labels)
 		pdb.Annotations = util.MergeStringMaps(pdb.Annotations, p.pdb.Annotations)
 		pdb.Spec = p.pdb.Spec

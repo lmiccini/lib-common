@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/env"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
@@ -130,7 +131,7 @@ func CreateOrPatchSecret(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), s, func() error {
+	op, err := ensure.CreateOrPatch(ctx, h.GetClient(), s, func() error {
 		s.Annotations = util.MergeStringMaps(s.Annotations, secret.Annotations)
 		s.Labels = util.MergeStringMaps(s.Labels, secret.Labels)
 		s.Immutable = secret.Immutable
@@ -175,7 +176,7 @@ func CreateOrPatchSecretPreserve(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), s, func() error {
+	op, err := ensure.CreateOrPatch(ctx, h.GetClient(), s, func() error {
 		s.Annotations = util.MergeStringMaps(s.Annotations, secret.Annotations)
 		s.Labels = util.MergeStringMaps(s.Labels, secret.Labels)
 
@@ -231,7 +232,7 @@ func createOrUpdateSecret(
 	}
 
 	// create or update the CM
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), secret, func() error {
+	op, err := ensure.CreateOrPatch(ctx, h.GetClient(), secret, func() error {
 		secret.Labels = util.MergeStringMaps(secret.Labels, st.Labels)
 		// add data from templates
 		renderedTemplateData, err := util.GetTemplateData(st)
