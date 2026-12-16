@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/env"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/pod"
@@ -58,7 +59,7 @@ func (s *StatefulSet) CreateOrPatch(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), statefulset, func() error {
+	op, err := ensure.CreateOrPatch(ctx, h.GetClient(), statefulset, func() error {
 		statefulset.Labels = util.MergeStringMaps(statefulset.Labels, s.statefulset.Labels)
 		statefulset.Annotations = util.MergeStringMaps(statefulset.Annotations, s.statefulset.Annotations)
 
@@ -87,12 +88,12 @@ func (s *StatefulSet) CreateOrPatch(
 		// unnecessary reconcile loops. Falls back to full replacement if
 		// container sets don't match by name.
 		statefulset.Spec.Template.Spec.Containers = existingContainers
-		MergeContainersByName(
+		pod.MergeContainersByName(
 			&statefulset.Spec.Template.Spec.Containers,
 			s.statefulset.Spec.Template.Spec.Containers,
 		)
 		statefulset.Spec.Template.Spec.InitContainers = existingInitContainers
-		MergeContainersByName(
+		pod.MergeContainersByName(
 			&statefulset.Spec.Template.Spec.InitContainers,
 			s.statefulset.Spec.Template.Spec.InitContainers,
 		)
