@@ -75,6 +75,41 @@ server-defaulting bugs disappears without per-field client-side code:
 5. Status updates still need the status subresource; SSA on the main
    resource ignores `status`, same as Update for subresource kinds.
 
+## Native helper conversion
+
+Since controller-runtime v0.23 the fake client handles apply merges, the
+lib-common wrapper helpers (`Service`, ...) can convert to
+`ensure.CreateOrApply` internally: their public API is unchanged (they
+hold the desired object and the MutateFn is internal), so operators get
+SSA semantics by bumping lib-common without touching their code, and the
+client-side merge/normalize helpers (`MergeServicePorts`, per-field
+default guards, ...) are deleted instead of maintained.
+
+`Service.CreateOrPatch` is converted as the pattern proof:
+- the closure sends labels/annotations/spec/ownerRef from the desired
+  object only - the API server merges, so server defaults
+  (clusterIP, targetPort, sessionAffinity, ...) survive without
+  normalization and repeated reconciles write nothing;
+- fields this manager previously applied and no longer sends are
+  pruned - `RemoveAnnotation` now works through pruning, which also
+  means it can only remove keys this manager owns (annotations owned
+  by other writers are preserved, verified in envtest);
+- the field manager is `helper.GetFieldManager()` - derived from the
+  reconciled CR kind, following the `GetFinalizer` convention.
+
+Known semantic deltas vs the Update-based helper (by design):
+- label/annotation keys this manager applied are pruned when removed
+  from the desired spec (previously live-only keys were retained
+  forever);
+- annotations set by other writers can no longer be force-removed;
+- a desired label/annotation map of nil is omitted from the apply
+  payload, so stale keys linger (an explicitly empty map would prune
+  them; typed marshaling cannot distinguish the two).
+
+Annotation-removal tests moved from the fake-client unit suite to
+envtest: the fake client's apply implementation does not track
+ownership or prune.
+
 ## Pilot
 
 mariadb-operator (branch `ssa-createorpatch` in the fork) migrates its

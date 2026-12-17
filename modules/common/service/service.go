@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/openstack-k8s-operators/lib-common/modules/common/clusterdns"
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -557,13 +558,18 @@ func (s *Service) CreateOrPatch(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), service, func() error {
-		service.Labels = util.MergeStringMaps(s.service.Labels, service.Labels)
-		service.Annotations = util.MergeStringMaps(s.service.Annotations, service.Annotations)
-		for key := range s.annotationsToRemove {
-			delete(service.Annotations, key)
-		}
-		service.Spec = s.service.Spec
+	// Server-Side Apply the desired state: the mutate function produces
+	// the DESIRED object only (labels/annotations/spec/ownerRef), never
+	// a merge with the live state. The API server merges it, so fields
+	// the desired spec omits keep their owning manager - server
+	// defaults (clusterIP, targetPort, sessionAffinity, ...) survive
+	// repeated reconciles without any client-side normalization, and
+	// fields this manager previously applied but no longer sends are
+	// pruned (e.g. annotations removed via RemoveAnnotation).
+	op, err := ensure.CreateOrApply(ctx, h.GetClient(), service, func() error {
+		service.Labels = util.MergeStringMaps(s.service.Labels)
+		service.Annotations = util.MergeStringMaps(s.service.Annotations)
+		service.Spec = *s.service.Spec.DeepCopy()
 
 		err := controllerutil.SetControllerReference(h.GetBeforeObject(), service, h.GetScheme())
 		if err != nil {
@@ -571,7 +577,7 @@ func (s *Service) CreateOrPatch(
 		}
 
 		return nil
-	})
+	}, ensure.Options{FieldManager: h.GetFieldManager()})
 	if err != nil {
 		if k8s_errors.IsNotFound(err) {
 			h.GetLogger().Info(fmt.Sprintf("Service %s not found, reconcile in %s", service.Name, s.timeout))

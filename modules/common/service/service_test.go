@@ -1116,32 +1116,10 @@ func TestNewServicePortsOverrideInvalid(t *testing.T) {
 	}
 }
 
-func TestRemoveServiceAnnotation(t *testing.T) {
-	g := NewWithT(t)
-	ctx := context.Background()
-	owner := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "owner", Namespace: "namespace", UID: "owner-uid"}}
-	current := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "foo", Namespace: "namespace",
-			Annotations: map[string]string{"managed": "old", "other": "preserved"},
-		},
-		Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP},
-	}
-	client := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(current).Build()
-	h, err := helper.NewHelper(owner, client, nil, scheme.Scheme, ctrl.Log)
-	g.Expect(err).NotTo(HaveOccurred())
-	svc, err := NewService(&corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "namespace"},
-		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP},
-	}, 0, nil)
-	g.Expect(err).NotTo(HaveOccurred())
-	svc.RemoveAnnotation("managed")
-	_, err = svc.CreateOrPatch(ctx, h)
-	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(client.Get(ctx, types.NamespacedName{Name: "foo", Namespace: "namespace"}, current)).To(Succeed())
-	g.Expect(current.Annotations).NotTo(HaveKey("managed"))
-	g.Expect(current.Annotations).To(HaveKeyWithValue("other", "preserved"))
-}
+// TestRemoveServiceAnnotation was moved to the envtest functional suite
+// (test/functional/service_test.go): annotation removal is Server-Side
+// Apply pruning of a key this manager owns, which the fake client's apply
+// implementation does not simulate (no ownership tracking, no pruning).
 
 func TestRemoveThenAddServiceAnnotation(t *testing.T) {
 	g := NewWithT(t)

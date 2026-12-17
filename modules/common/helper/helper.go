@@ -128,6 +128,16 @@ func (h *Helper) GetFinalizer() string {
 	return h.finalizer
 }
 
+// GetFieldManager - returns the Server-Side Apply field manager name used
+// by lib-common helpers when they apply the desired state of the resources
+// they manage. The name is derived from the reconciled CR kind (same
+// convention as GetFinalizer) so that fields applied for one CR kind are
+// attributed to a distinct owner; fields other writers (other operators,
+// kubectl, in-cluster scripts) own are preserved by Server-Side Apply.
+func (h *Helper) GetFieldManager() string {
+	return strings.ToLower("lib-common-" + h.gvk.Kind)
+}
+
 // SetAfter - returns the logger
 func (h *Helper) SetAfter(obj client.Object) error {
 	unstructuredObj, err := ToUnstructured(obj)

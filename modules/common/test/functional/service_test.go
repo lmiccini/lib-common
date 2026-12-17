@@ -239,3 +239,66 @@ var _ = Describe("service package", func() {
 		Expect(endpointURL).To(Equal(fmt.Sprintf("test-svc.%s.svc:80", namespace)))
 	})
 })
+
+// RemoveAnnotation under Server-Side Apply prunes the key from the applied
+// annotations, so keys this manager previously applied are removed, while
+// keys owned by other writers are preserved. This cannot be covered by the
+// fake client (its apply implementation does not track ownership or prune),
+// so it lives in the envtest suite.
+var _ = Describe("service package annotations with Server-Side Apply", func() {
+	var namespace string
+
+	BeforeEach(func() {
+		namespace = uuid.New().String()
+		th.CreateNamespace(namespace)
+		DeferCleanup(th.DeleteNamespace, namespace)
+	})
+
+	It("prunes removed owned annotations and preserves foreign ones", func() {
+		base := getExampleService(namespace, int32(80))
+		base.Annotations = map[string]string{
+			"managed": "old",
+			"other":   "preserved",
+		}
+		s, err := service.NewService(base, timeout, &service.OverrideSpec{})
+		Expect(err).ShouldNot(HaveOccurred())
+
+		_, err = s.CreateOrPatch(ctx, h)
+		Expect(err).ShouldNot(HaveOccurred())
+		key := types.NamespacedName{Namespace: namespace, Name: "test-svc"}
+		th.AssertServiceExists(key)
+
+		// Another writer (a human with kubectl, another controller) sets
+		// an annotation our desired state does not mention.
+		foreign := &corev1.Service{}
+		Expect(cClient.Get(ctx, key, foreign)).To(Succeed())
+		foreign.Annotations["foreign"] = "writer"
+		Expect(cClient.Update(ctx, foreign)).To(Succeed())
+		rvAfterForeign := th.AssertServiceExists(key).ResourceVersion
+
+		// Reconciling the same desired state is a no-op: the foreign
+		// annotation is preserved and nothing is written.
+		_, err = s.CreateOrPatch(ctx, h)
+		Expect(err).ShouldNot(HaveOccurred())
+		svc := th.AssertServiceExists(key)
+		Expect(svc.ResourceVersion).To(Equal(rvAfterForeign))
+		Expect(svc.Annotations).To(HaveKeyWithValue("foreign", "writer"))
+
+		// Removing an annotation this manager applied prunes it.
+		s.RemoveAnnotation("managed")
+		_, err = s.CreateOrPatch(ctx, h)
+		Expect(err).ShouldNot(HaveOccurred())
+		svc = th.AssertServiceExists(key)
+		Expect(svc.Annotations).NotTo(HaveKey("managed"))
+		Expect(svc.Annotations).To(HaveKeyWithValue("other", "preserved"))
+		Expect(svc.Annotations).To(HaveKeyWithValue("foreign", "writer"))
+
+		// Idempotency: reconciling again with the same desired state
+		// does not write.
+		rvAfterPrune := svc.ResourceVersion
+		_, err = s.CreateOrPatch(ctx, h)
+		Expect(err).ShouldNot(HaveOccurred())
+		svc = th.AssertServiceExists(key)
+		Expect(svc.ResourceVersion).To(Equal(rvAfterPrune))
+	})
+})
