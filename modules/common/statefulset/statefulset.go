@@ -22,9 +22,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/env"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
-	"github.com/openstack-k8s-operators/lib-common/modules/common/pod"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
 	appsv1 "k8s.io/api/apps/v1"
 	k8s_errors "k8s.io/apimachinery/pkg/api/errors"
@@ -58,47 +58,20 @@ func (s *StatefulSet) CreateOrPatch(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), statefulset, func() error {
-		statefulset.Labels = util.MergeStringMaps(statefulset.Labels, s.statefulset.Labels)
-		statefulset.Annotations = util.MergeStringMaps(statefulset.Annotations, s.statefulset.Annotations)
-
-		// Selector and VolumeClaimTemplates are immutable after creation.
-		// Preserve the existing values so the full Spec overwrite below
-		// does not trigger an API error on update.
-		if !statefulset.CreationTimestamp.IsZero() {
-			s.statefulset.Spec.Selector = statefulset.Spec.Selector
-			s.statefulset.Spec.VolumeClaimTemplates = statefulset.Spec.VolumeClaimTemplates
-		}
-
-		// Save existing containers before overwriting the Spec so we can
-		// merge them below to preserve server-defaulted fields.
-		existingContainers := statefulset.Spec.Template.Spec.Containers
-		existingInitContainers := statefulset.Spec.Template.Spec.InitContainers
-
-		// Overwrite the entire Spec with the desired state. This ensures
-		// any new Kubernetes fields are picked up automatically without
-		// needing to add individual field copies.
-		statefulset.Spec = s.statefulset.Spec
-
-		pod.SetPullPolicyDefaults(&statefulset.Spec.Template.Spec)
-
-		// Merge containers by name to preserve server-defaulted fields
-		// (e.g. TerminationMessagePath, ImagePullPolicy) and avoid
-		// unnecessary reconcile loops. Falls back to full replacement if
-		// container sets don't match by name.
-		statefulset.Spec.Template.Spec.Containers = existingContainers
-		MergeContainersByName(
-			&statefulset.Spec.Template.Spec.Containers,
-			s.statefulset.Spec.Template.Spec.Containers,
-		)
-		statefulset.Spec.Template.Spec.InitContainers = existingInitContainers
-		MergeContainersByName(
-			&statefulset.Spec.Template.Spec.InitContainers,
-			s.statefulset.Spec.Template.Spec.InitContainers,
-		)
+	// Server-Side Apply the desired state, see the Deployment helper for
+	// the rationale. Selector and VolumeClaimTemplates are immutable
+	// after creation and are always sent: an unchanged value is a no-op,
+	// a changed one is rejected by the API server instead of silently
+	// mutating the desired object. The container merge helpers are no
+	// longer needed: the API server merges list-map entries by name and
+	// preserves the server-defaulted fields the desired template omits.
+	op, err := ensure.CreateOrApply(ctx, h.GetClient(), statefulset, func() error {
+		statefulset.Labels = util.MergeStringMaps(s.statefulset.Labels)
+		statefulset.Annotations = util.MergeStringMaps(s.statefulset.Annotations)
+		statefulset.Spec = *s.statefulset.Spec.DeepCopy()
 
 		return controllerutil.SetControllerReference(h.GetBeforeObject(), statefulset, h.GetScheme())
-	})
+	}, ensure.Options{FieldManager: h.GetFieldManager()})
 	if err != nil {
 		if k8s_errors.IsNotFound(err) {
 			h.GetLogger().Info(fmt.Sprintf("StatefulSet %s not found, reconcile in %s", statefulset.Name, s.timeout))

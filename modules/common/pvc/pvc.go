@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
 	corev1 "k8s.io/api/core/v1"
@@ -55,15 +56,29 @@ func (p *Pvc) CreateOrPatch(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), pvc, func() error {
-		pvc.Annotations = util.MergeStringMaps(pvc.Annotations, p.pvc.Annotations)
-		pvc.Labels = util.MergeStringMaps(pvc.Labels, p.pvc.Labels)
+	// Check for an existing PVC: the spec below must only be applied on
+	// creation (changes require dynamic provisioning and a storage class
+	// that supports them). With Server-Side Apply, omitting the spec on
+	// updates would prune the fields applied at creation, while sending
+	// the desired spec would revert user changes - so on updates the
+	// apply keeps the live spec that this Get loads into pvc.
+	existing := &corev1.PersistentVolumeClaim{}
+	err := h.GetClient().Get(ctx, types.NamespacedName{Name: p.pvc.Name, Namespace: p.pvc.Namespace}, existing)
+	pvcExists := err == nil
+	if err != nil && !k8s_errors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
+	if pvcExists {
+		pvc = existing
+	}
 
-		// For now, we don't support changes to existing PVC specs for the
-		// following fields.  Technically it is possible to change the size
-		// request, but this requires dynamic provisioning and a storage
-		// class that supports such a thing.
-		if pvc.CreationTimestamp.IsZero() {
+	// Server-Side Apply the desired state, see the Deployment helper for
+	// the rationale.
+	op, err := ensure.CreateOrApply(ctx, h.GetClient(), pvc, func() error {
+		pvc.Annotations = util.MergeStringMaps(p.pvc.Annotations)
+		pvc.Labels = util.MergeStringMaps(p.pvc.Labels)
+
+		if !pvcExists {
 			pvc.Spec.Resources.Requests = p.pvc.Spec.Resources.Requests
 			pvc.Spec.StorageClassName = p.pvc.Spec.StorageClassName
 			pvc.Spec.AccessModes = p.pvc.Spec.AccessModes
@@ -76,7 +91,7 @@ func (p *Pvc) CreateOrPatch(
 		}
 
 		return nil
-	})
+	}, ensure.Options{FieldManager: h.GetFieldManager()})
 
 	if err != nil {
 		if k8s_errors.IsNotFound(err) {

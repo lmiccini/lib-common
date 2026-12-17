@@ -24,8 +24,10 @@ import (
 	"time"
 
 	routev1 "github.com/openshift/api/route/v1"
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	k8s_errors "k8s.io/apimachinery/pkg/api/errors"
@@ -133,12 +135,20 @@ func (r *Route) CreateOrPatch(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), route, func() error {
-		route.Labels = util.MergeStringMaps(r.route.Labels, route.Labels)
-		route.Annotations = util.MergeStringMaps(r.route.Annotations, route.Annotations)
-		route.Spec = r.route.Spec
-		if len(route.Spec.Host) == 0 && len(route.Status.Ingress) > 0 {
-			route.Spec.Host = route.Status.Ingress[0].Host
+	// Server-Side Apply the desired state, see the Deployment helper for
+	// the rationale. The route host is co-managed: the router controller
+	// assigns it into the status, and when the desired host is empty the
+	// apply mirrors the live status value so the assigned host is kept
+	// instead of being pruned.
+	op, err := ensure.CreateOrApply(ctx, h.GetClient(), route, func() error {
+		route.Labels = util.MergeStringMaps(r.route.Labels)
+		route.Annotations = util.MergeStringMaps(r.route.Annotations)
+		route.Spec = *r.route.Spec.DeepCopy()
+		if len(route.Spec.Host) == 0 {
+			existing := &routev1.Route{}
+			if err := h.GetClient().Get(ctx, types.NamespacedName{Name: r.route.Name, Namespace: r.route.Namespace}, existing); err == nil && len(existing.Status.Ingress) > 0 {
+				route.Spec.Host = existing.Status.Ingress[0].Host
+			}
 		}
 
 		err := controllerutil.SetControllerReference(h.GetBeforeObject(), route, h.GetScheme())
@@ -159,7 +169,7 @@ func (r *Route) CreateOrPatch(
 		}
 
 		return nil
-	})
+	}, ensure.Options{FieldManager: h.GetFieldManager()})
 	if err != nil {
 		if k8s_errors.IsNotFound(err) {
 			h.GetLogger().Info(fmt.Sprintf("Route %s not found, reconcile in %s", route.Name, r.timeout))

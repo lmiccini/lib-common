@@ -134,9 +134,10 @@ var _ = Describe("Secret helpers", func() {
 				Namespace: namespace,
 			}, got)).To(Succeed())
 
-			// Existing labels preserved, new labels added (MergeStringMaps behavior)
-			Expect(got.Labels).To(HaveKeyWithValue("version", "v1"))
-			Expect(got.Labels).To(HaveKeyWithValue("new-label", "yes"))
+			// Labels are owned per key by the applying field manager:
+			// the desired values win and keys dropped from the desired
+			// state (version) are pruned instead of lingering forever.
+			Expect(got.Labels).To(Equal(map[string]string{"new-label": "yes"}))
 			// Data should be preserved (original value)
 			Expect(got.Data).To(HaveKeyWithValue("key", []byte("value")))
 		})

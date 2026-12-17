@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
 	corev1 "k8s.io/api/core/v1"
@@ -55,9 +56,11 @@ func (s *ServiceAccount) CreateOrPatch(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), sa, func() error {
-		sa.Labels = util.MergeStringMaps(sa.Labels, s.serviceAccount.Labels)
-		sa.Annotations = util.MergeStringMaps(sa.Annotations, s.serviceAccount.Annotations)
+	// Server-Side Apply the desired state, see the Deployment helper for
+	// the rationale.
+	op, err := ensure.CreateOrApply(ctx, h.GetClient(), sa, func() error {
+		sa.Labels = util.MergeStringMaps(s.serviceAccount.Labels)
+		sa.Annotations = util.MergeStringMaps(s.serviceAccount.Annotations)
 
 		err := controllerutil.SetControllerReference(h.GetBeforeObject(), sa, h.GetScheme())
 		if err != nil {
@@ -65,7 +68,7 @@ func (s *ServiceAccount) CreateOrPatch(
 		}
 
 		return nil
-	})
+	}, ensure.Options{FieldManager: h.GetFieldManager()})
 	if err != nil {
 		if k8s_errors.IsNotFound(err) {
 			h.GetLogger().Info(fmt.Sprintf("ServiceAccount %s not found, reconcile in %s", sa.Name, s.timeout))

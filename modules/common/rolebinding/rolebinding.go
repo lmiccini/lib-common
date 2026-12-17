@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -55,9 +56,11 @@ func (r *RoleBinding) CreateOrPatch(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), rb, func() error {
-		rb.Labels = util.MergeStringMaps(rb.Labels, r.roleBinding.Labels)
-		rb.Annotations = util.MergeStringMaps(rb.Annotations, r.roleBinding.Annotations)
+	// Server-Side Apply the desired state, see the Deployment helper for
+	// the rationale.
+	op, err := ensure.CreateOrApply(ctx, h.GetClient(), rb, func() error {
+		rb.Labels = util.MergeStringMaps(r.roleBinding.Labels)
+		rb.Annotations = util.MergeStringMaps(r.roleBinding.Annotations)
 
 		rb.RoleRef = r.roleBinding.RoleRef
 		rb.Subjects = r.roleBinding.Subjects
@@ -68,7 +71,7 @@ func (r *RoleBinding) CreateOrPatch(
 		}
 
 		return nil
-	})
+	}, ensure.Options{FieldManager: h.GetFieldManager()})
 	if err != nil {
 		if k8s_errors.IsNotFound(err) {
 			h.GetLogger().Info(fmt.Sprintf("RoleBinding %s not found, reconcile in %s", rb.Name, r.timeout))

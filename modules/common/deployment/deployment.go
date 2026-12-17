@@ -22,9 +22,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/env"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
-	"github.com/openstack-k8s-operators/lib-common/modules/common/pod"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
 	appsv1 "k8s.io/api/apps/v1"
 	k8s_errors "k8s.io/apimachinery/pkg/api/errors"
@@ -58,16 +58,18 @@ func (d *Deployment) CreateOrPatch(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), deployment, func() error {
-		// Deployment selector is immutable so we set this value only if
-		// a new object is going to be created
-		if deployment.CreationTimestamp.IsZero() {
-			deployment.Spec.Selector = d.deployment.Spec.Selector
-		}
-		deployment.Annotations = util.MergeStringMaps(deployment.Annotations, d.deployment.Annotations)
-		deployment.Labels = util.MergeStringMaps(deployment.Labels, d.deployment.Labels)
-		deployment.Spec.Template = d.deployment.Spec.Template
-		pod.SetPullPolicyDefaults(&deployment.Spec.Template.Spec)
+	// Server-Side Apply the desired state: the mutate function produces
+	// the DESIRED object only. The API server merges it, so pod template
+	// fields the desired spec omits keep their server defaults
+	// (imagePullPolicy, terminationMessagePath, dnsPolicy, ...) across
+	// reconciles. The immutable selector is always sent: an unchanged
+	// value is a no-op, a changed one is rejected by the API server
+	// instead of being silently ignored.
+	op, err := ensure.CreateOrApply(ctx, h.GetClient(), deployment, func() error {
+		deployment.Annotations = util.MergeStringMaps(d.deployment.Annotations)
+		deployment.Labels = util.MergeStringMaps(d.deployment.Labels)
+		deployment.Spec.Selector = d.deployment.Spec.Selector
+		deployment.Spec.Template = *d.deployment.Spec.Template.DeepCopy()
 		deployment.Spec.Replicas = d.deployment.Spec.Replicas
 		deployment.Spec.Strategy = d.deployment.Spec.Strategy
 
@@ -77,7 +79,7 @@ func (d *Deployment) CreateOrPatch(
 		}
 
 		return nil
-	})
+	}, ensure.Options{FieldManager: h.GetFieldManager()})
 	if err != nil {
 		if k8s_errors.IsNotFound(err) {
 			h.GetLogger().Info(fmt.Sprintf("Deployment %s not found, reconcile in %s", deployment.Name, d.timeout))

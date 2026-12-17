@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/env"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
@@ -130,9 +131,11 @@ func CreateOrPatchSecret(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), s, func() error {
-		s.Annotations = util.MergeStringMaps(s.Annotations, secret.Annotations)
-		s.Labels = util.MergeStringMaps(s.Labels, secret.Labels)
+	// Server-Side Apply the desired state, see the Deployment helper for
+	// the rationale.
+	op, err := ensure.CreateOrApply(ctx, h.GetClient(), s, func() error {
+		s.Annotations = util.MergeStringMaps(secret.Annotations)
+		s.Labels = util.MergeStringMaps(secret.Labels)
 		s.Immutable = secret.Immutable
 		s.Data = secret.Data
 		s.StringData = secret.StringData
@@ -143,7 +146,7 @@ func CreateOrPatchSecret(
 		}
 
 		return nil
-	})
+	}, ensure.Options{FieldManager: h.GetFieldManager()})
 	if err != nil {
 		return "", op, fmt.Errorf("error create/updating secret: %w", err)
 	}
@@ -175,12 +178,28 @@ func CreateOrPatchSecretPreserve(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), s, func() error {
-		s.Annotations = util.MergeStringMaps(s.Annotations, secret.Annotations)
-		s.Labels = util.MergeStringMaps(s.Labels, secret.Labels)
+	// Check for an existing Secret: the data must only be set on initial
+	// creation so generated credentials are not rotated on later
+	// reconciles. With Server-Side Apply, omitting the data on updates
+	// would prune the keys applied at creation, so on updates the apply
+	// mirrors the live data that this Get loads into s.
+	existing := &corev1.Secret{}
+	err := h.GetClient().Get(ctx, types.NamespacedName{Name: secret.Name, Namespace: secret.Namespace}, existing)
+	secretExists := err == nil
+	if err != nil && !k8s_errors.IsNotFound(err) {
+		return "", controllerutil.OperationResultNone, err
+	}
+	if secretExists {
+		s = existing
+	}
 
-		// Only set data on initial creation (when the object has no data yet)
-		if len(s.Data) == 0 {
+	// Server-Side Apply the desired state, see the Deployment helper for
+	// the rationale.
+	op, err := ensure.CreateOrApply(ctx, h.GetClient(), s, func() error {
+		s.Annotations = util.MergeStringMaps(secret.Annotations)
+		s.Labels = util.MergeStringMaps(secret.Labels)
+
+		if !secretExists || len(existing.Data) == 0 {
 			s.Immutable = secret.Immutable
 			s.Type = secret.Type
 			s.Data = secret.Data
@@ -194,7 +213,7 @@ func CreateOrPatchSecretPreserve(
 			}
 		}
 		return nil
-	})
+	}, ensure.Options{FieldManager: h.GetFieldManager()})
 	if err != nil {
 		return "", op, fmt.Errorf("error create/updating secret: %w", err)
 	}
@@ -230,9 +249,10 @@ func createOrUpdateSecret(
 		secret.Type = st.SecretType
 	}
 
-	// create or update the CM
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), secret, func() error {
-		secret.Labels = util.MergeStringMaps(secret.Labels, st.Labels)
+	// Server-Side Apply the desired state, see the Deployment helper for
+	// the rationale.
+	op, err := ensure.CreateOrApply(ctx, h.GetClient(), secret, func() error {
+		secret.Labels = util.MergeStringMaps(st.Labels)
 		// add data from templates
 		renderedTemplateData, err := util.GetTemplateData(st)
 		if err != nil {
@@ -280,7 +300,7 @@ func createOrUpdateSecret(
 		}
 
 		return nil
-	})
+	}, ensure.Options{FieldManager: h.GetFieldManager()})
 
 	if err != nil {
 		return "", op, err

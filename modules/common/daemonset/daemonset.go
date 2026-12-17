@@ -22,8 +22,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
-	"github.com/openstack-k8s-operators/lib-common/modules/common/pod"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
 	appsv1 "k8s.io/api/apps/v1"
 	k8s_errors "k8s.io/apimachinery/pkg/api/errors"
@@ -56,16 +56,13 @@ func (d *DaemonSet) CreateOrPatch(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), daemonset, func() error {
-		// DaemonSet selector is immutable so we set this value only if
-		// a new object is going to be created
-		if daemonset.CreationTimestamp.IsZero() {
-			daemonset.Spec.Selector = d.daemonset.Spec.Selector
-		}
-		daemonset.Annotations = util.MergeStringMaps(daemonset.Annotations, d.daemonset.Annotations)
-		daemonset.Labels = util.MergeStringMaps(daemonset.Labels, d.daemonset.Labels)
-		daemonset.Spec.Template = d.daemonset.Spec.Template
-		pod.SetPullPolicyDefaults(&daemonset.Spec.Template.Spec)
+	// Server-Side Apply the desired state, see the Deployment helper for
+	// the rationale.
+	op, err := ensure.CreateOrApply(ctx, h.GetClient(), daemonset, func() error {
+		daemonset.Annotations = util.MergeStringMaps(d.daemonset.Annotations)
+		daemonset.Labels = util.MergeStringMaps(d.daemonset.Labels)
+		daemonset.Spec.Selector = d.daemonset.Spec.Selector
+		daemonset.Spec.Template = *d.daemonset.Spec.Template.DeepCopy()
 		daemonset.Spec.UpdateStrategy = d.daemonset.Spec.UpdateStrategy
 
 		err := controllerutil.SetControllerReference(h.GetBeforeObject(), daemonset, h.GetScheme())
@@ -74,7 +71,7 @@ func (d *DaemonSet) CreateOrPatch(
 		}
 
 		return nil
-	})
+	}, ensure.Options{FieldManager: h.GetFieldManager()})
 	if err != nil {
 		if k8s_errors.IsNotFound(err) {
 			util.LogForObject(h, fmt.Sprintf("DaemonSet not found, reconcile in %s", d.timeout), daemonset)

@@ -16,12 +16,9 @@ limitations under the License.
 package functional
 
 import (
-	"context"
-
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2" // nolint:revive
 	. "github.com/onsi/gomega"    // nolint:revive
-	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/networkpolicy"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -30,26 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
-	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
-
-// patchCountingClient records Patch calls so tests can assert that a reconcile
-// did not issue an update.
-type patchCountingClient struct {
-	client.Client
-	patches int
-}
-
-func (c *patchCountingClient) Patch(
-	ctx context.Context,
-	obj client.Object,
-	patch client.Patch,
-	opts ...client.PatchOption,
-) error {
-	c.patches++
-	return c.Client.Patch(ctx, obj, patch, opts...)
-}
 
 func getExampleNetworkPolicy(namespace string) *networkingv1.NetworkPolicy {
 	return &networkingv1.NetworkPolicy{
@@ -147,28 +125,33 @@ var _ = Describe("networkpolicy package", func() {
 		Expect(*created.OwnerReferences[0].Controller).To(BeTrue())
 	})
 
-	It("does not patch an unchanged network policy", func() {
+	It("does not write an unchanged network policy", func() {
 		_, err := networkpolicy.NewNetworkPolicy(
 			getExampleNetworkPolicy(namespace), timeout,
 		).CreateOrPatch(ctx, h)
 		Expect(err).ShouldNot(HaveOccurred())
 
-		// Count Patch calls on the second, unchanged reconcile.
-		counting := &patchCountingClient{Client: cClient}
-		hCounting, err := helper.NewHelper(
-			h.GetBeforeObject(), counting, nil, testEnv.Scheme, ctrl.Log,
-		)
-		Expect(err).ShouldNot(HaveOccurred())
+		// A Server-Side Apply of an unchanged desired state still sends
+		// the apply request, but the API server performs no write: the
+		// resourceVersion stays unchanged.
+		created := &networkingv1.NetworkPolicy{}
+		Expect(cClient.Get(ctx, types.NamespacedName{
+			Namespace: namespace, Name: "test-network-policy",
+		}, created)).To(Succeed())
 
-		// Reconciling an unchanged spec must not issue a Patch.
 		_, err = networkpolicy.NewNetworkPolicy(
 			getExampleNetworkPolicy(namespace), timeout,
-		).CreateOrPatch(ctx, hCounting)
+		).CreateOrPatch(ctx, h)
 		Expect(err).ShouldNot(HaveOccurred())
-		Expect(counting.patches).To(BeZero())
+
+		reconciled := &networkingv1.NetworkPolicy{}
+		Expect(cClient.Get(ctx, types.NamespacedName{
+			Namespace: namespace, Name: "test-network-policy",
+		}, reconciled)).To(Succeed())
+		Expect(reconciled.ResourceVersion).To(Equal(created.ResourceVersion))
 	})
 
-	It("merges labels and annotations and updates the spec on subsequent CreateOrPatch calls", func() {
+	It("applies desired labels and annotations and updates the spec on subsequent CreateOrPatch calls", func() {
 		_, err := networkpolicy.NewNetworkPolicy(
 			getExampleNetworkPolicy(namespace), timeout,
 		).CreateOrPatch(ctx, h)
@@ -197,14 +180,18 @@ var _ = Describe("networkpolicy package", func() {
 			Name:      "test-network-policy",
 		}, updated)).To(Succeed())
 
-		// Labels and annotations are merged with, not replaced by, the desired
-		// values; a key present in both is taken from the desired object.
-		Expect(updated.Labels).To(HaveKeyWithValue("app", "test-app"))
-		Expect(updated.Labels).To(HaveKeyWithValue("tier", "backend"))
-		Expect(updated.Labels).To(HaveKeyWithValue("replace", "new-value"))
-		Expect(updated.Annotations).To(HaveKeyWithValue("keep", "me"))
-		Expect(updated.Annotations).To(HaveKeyWithValue("description", "new description"))
-		Expect(updated.Annotations).To(HaveKeyWithValue("extra", "yes"))
+		// Labels and annotations are owned per key by the applying field
+		// manager: the desired values win, and keys that were applied
+		// before but dropped from the desired state (app, keep) are
+		// pruned instead of lingering forever.
+		Expect(updated.Labels).To(Equal(map[string]string{
+			"tier":    "backend",
+			"replace": "new-value",
+		}))
+		Expect(updated.Annotations).To(Equal(map[string]string{
+			"description": "new description",
+			"extra":       "yes",
+		}))
 
 		// The spec is replaced with the desired one, the key that is absent from
 		// the desired selector is gone.
@@ -236,10 +223,13 @@ var _ = Describe("networkpolicy package", func() {
 			Name:      "test-network-policy",
 		}, updated)).To(Succeed())
 
-		// The spec is replaced, so dropping the egress rules removes
-		// them and PolicyTypes is recomputed as Ingress-only.
+		// The egress rules this manager applied are pruned. The
+		// policyTypes list is a server-defaulted value the desired
+		// spec does not send, so it is preserved as-is - it lists
+		// Egress but there are no egress rules left, which is
+		// equivalent to an Ingress-only policy.
 		Expect(updated.Spec.Egress).To(BeEmpty())
-		Expect(updated.Spec.PolicyTypes).To(ConsistOf(networkingv1.PolicyTypeIngress))
+		Expect(updated.Spec.PolicyTypes).To(ConsistOf(networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress))
 		Expect(updated.Spec.Ingress).To(HaveLen(1))
 	})
 

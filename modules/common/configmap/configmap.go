@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/env"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
@@ -79,9 +80,24 @@ func createOrPatchConfigMap(
 		Data: data,
 	}
 
-	// create or update the CM
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), configMap, func() error {
-		configMap.Labels = util.MergeStringMaps(configMap.Labels, cm.Labels)
+	// The strict ownership check needs the live object, so it runs before
+	// the apply (the mutate function only produces the desired state).
+	if !cm.SkipSetOwner && cm.RequireExistingOwner {
+		existing := &corev1.ConfigMap{}
+		err := h.GetClient().Get(ctx, types.NamespacedName{Name: cm.Name, Namespace: cm.Namespace}, existing)
+		if err == nil {
+			if !metav1.IsControlledBy(existing, obj) {
+				return "", controllerutil.OperationResultNone, fmt.Errorf("%w: %s/%s", ErrExistingConfigMapNotOwned, cm.Namespace, cm.Name)
+			}
+		} else if !k8s_errors.IsNotFound(err) {
+			return "", controllerutil.OperationResultNone, err
+		}
+	}
+
+	// Server-Side Apply the desired state, see the Deployment helper for
+	// the rationale.
+	op, err := ensure.CreateOrApply(ctx, h.GetClient(), configMap, func() error {
+		configMap.Labels = util.MergeStringMaps(cm.Labels)
 		// add data from templates
 		renderedTemplateData, err := util.GetTemplateData(cm)
 		if err != nil {
@@ -103,9 +119,6 @@ func createOrPatchConfigMap(
 		}
 
 		if !cm.SkipSetOwner {
-			if cm.RequireExistingOwner && configMap.ResourceVersion != "" && !metav1.IsControlledBy(configMap, obj) {
-				return fmt.Errorf("%w: %s/%s", ErrExistingConfigMapNotOwned, cm.Namespace, cm.Name)
-			}
 			err := controllerutil.SetControllerReference(obj, configMap, h.GetScheme())
 			if err != nil {
 				return err
@@ -113,7 +126,7 @@ func createOrPatchConfigMap(
 		}
 
 		return nil
-	})
+	}, ensure.Options{FieldManager: h.GetFieldManager()})
 	if err != nil {
 		return "", op, fmt.Errorf("error create/updating configmap: %w", err)
 	}
@@ -235,9 +248,11 @@ func CreateOrPatchRawConfigMap(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), configMap, func() error {
-		configMap.Annotations = util.MergeStringMaps(configMap.Annotations, cm.Annotations)
-		configMap.Labels = util.MergeStringMaps(configMap.Labels, cm.Labels)
+	// Server-Side Apply the desired state, see the Deployment helper for
+	// the rationale.
+	op, err := ensure.CreateOrApply(ctx, h.GetClient(), configMap, func() error {
+		configMap.Annotations = util.MergeStringMaps(cm.Annotations)
+		configMap.Labels = util.MergeStringMaps(cm.Labels)
 		configMap.Data = cm.Data
 
 		if !skipSetOwner {
@@ -247,7 +262,7 @@ func CreateOrPatchRawConfigMap(
 			}
 		}
 		return nil
-	})
+	}, ensure.Options{FieldManager: h.GetFieldManager()})
 	if err != nil {
 		return "", op, fmt.Errorf("error create/updating configmap: %w", err)
 	}

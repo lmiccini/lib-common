@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -55,9 +56,11 @@ func (r *Role) CreateOrPatch(
 		},
 	}
 
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), role, func() error {
-		role.Labels = util.MergeStringMaps(role.Labels, r.role.Labels)
-		role.Annotations = util.MergeStringMaps(role.Labels, r.role.Annotations)
+	// Server-Side Apply the desired state, see the Deployment helper for
+	// the rationale.
+	op, err := ensure.CreateOrApply(ctx, h.GetClient(), role, func() error {
+		role.Labels = util.MergeStringMaps(r.role.Labels)
+		role.Annotations = util.MergeStringMaps(r.role.Annotations)
 		role.Rules = r.role.Rules
 		err := controllerutil.SetControllerReference(h.GetBeforeObject(), role, h.GetScheme())
 		if err != nil {
@@ -65,7 +68,7 @@ func (r *Role) CreateOrPatch(
 		}
 
 		return nil
-	})
+	}, ensure.Options{FieldManager: h.GetFieldManager()})
 	if err != nil {
 		if k8s_errors.IsNotFound(err) {
 			h.GetLogger().Info(fmt.Sprintf("Role %s not found, reconcile in %s", role.Name, r.timeout))

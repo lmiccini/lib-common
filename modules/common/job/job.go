@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/openstack-k8s-operators/lib-common/modules/common/ensure"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/helper"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/pod"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/util"
@@ -66,16 +67,18 @@ func (j *Job) createJob(
 ) (ctrl.Result, error) {
 	job := &batchv1.Job{}
 	job.ObjectMeta = j.expectedJob.ObjectMeta
-	op, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), job, func() error {
-		job.Spec = j.expectedJob.Spec
-		job.Annotations = util.MergeStringMaps(job.Annotations, map[string]string{hashAnnotationName: j.hash})
+	// Server-Side Apply the desired state, see the Deployment helper for
+	// the rationale.
+	op, err := ensure.CreateOrApply(ctx, h.GetClient(), job, func() error {
+		job.Spec = *j.expectedJob.Spec.DeepCopy()
+		job.Annotations = util.MergeStringMaps(map[string]string{hashAnnotationName: j.hash})
 		err := controllerutil.SetControllerReference(h.GetBeforeObject(), job, h.GetScheme())
 		if err != nil {
 			return err
 		}
 
 		return nil
-	})
+	}, ensure.Options{FieldManager: h.GetFieldManager()})
 	if err != nil {
 		if k8s_errors.IsNotFound(err) {
 			h.GetLogger().Info(fmt.Sprintf("Job %s not found, reconcile in %s", job.Name, j.timeout))
@@ -190,6 +193,10 @@ func (j *Job) DoJob(
 func (j *Job) updateTTL(ctx context.Context, h *helper.Helper) (ctrl.Result, error) {
 	job := &batchv1.Job{}
 	job.ObjectMeta = j.expectedJob.ObjectMeta
+	// NOTE: this stays a merge patch instead of a Server-Side Apply on
+	// purpose. It writes a single field of a spec this manager also
+	// applied in full elsewhere: a subset apply under the same field
+	// manager would prune every other spec field of the Job.
 	_, err := controllerutil.CreateOrPatch(ctx, h.GetClient(), job, func() error {
 		job.Spec.TTLSecondsAfterFinished = j.expectedJob.Spec.TTLSecondsAfterFinished
 		return nil

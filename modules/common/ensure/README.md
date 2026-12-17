@@ -85,17 +85,43 @@ SSA semantics by bumping lib-common without touching their code, and the
 client-side merge/normalize helpers (`MergeServicePorts`, per-field
 default guards, ...) are deleted instead of maintained.
 
-`Service.CreateOrPatch` is converted as the pattern proof:
+All wrapper helpers are converted: configmap, cronjob, daemonset,
+deployment, job (create path), networkpolicy, pdb, pvc, role,
+rolebinding, route, secret (all three sites), service,
+serviceaccount and statefulset. In each of them:
 - the closure sends labels/annotations/spec/ownerRef from the desired
   object only - the API server merges, so server defaults
-  (clusterIP, targetPort, sessionAffinity, ...) survive without
-  normalization and repeated reconciles write nothing;
+  (clusterIP, targetPort, imagePullPolicy, terminationMessagePath,
+  ...) survive without normalization and repeated reconciles write
+  nothing;
 - fields this manager previously applied and no longer sends are
-  pruned - `RemoveAnnotation` now works through pruning, which also
-  means it can only remove keys this manager owns (annotations owned
-  by other writers are preserved, verified in envtest);
+  pruned - e.g. `RemoveAnnotation` and networkpolicy rule removal now
+  work through pruning, which also means they can only remove keys
+  this manager owns (fields owned by other writers are preserved,
+  verified in envtest);
 - the field manager is `helper.GetFieldManager()` - derived from the
-  reconciled CR kind, following the `GetFinalizer` convention.
+  reconciled CR kind, following the `GetFinalizer` convention;
+- a desired reorder of init containers is applied (verified in
+  envtest): the structured-merge-diff list-map merge emits shared
+  entries in the applied order.
+
+Client-side crutches that SSA replaces were deleted: the
+networkpolicy `normalizeSpec` (the API server defaults protocol and
+policyTypes) and the statefulset container merge helpers are no
+longer wired into the reconcile paths.
+
+Deliberate exceptions:
+- `job.updateTTL` stays a merge patch: it writes a single field of a
+  spec the same field manager applied in full elsewhere, and a subset
+  apply would prune the rest of the Job spec.
+- `pvc.CreateOrPatch` and `secret.CreateOrPatchSecretPreserve` keep
+  their spec/data-once semantics by mirroring the live values on
+  updates: omitting them would prune the fields applied at creation,
+  sending the desired ones would revert user-grown storage or rotate
+  generated credentials.
+- `route.CreateOrPatch` mirrors the router-assigned host from the
+  live status when the desired host is empty (a co-managed field,
+  like mariadb-operator's galera active-pod selector).
 
 Known semantic deltas vs the Update-based helper (by design):
 - label/annotation keys this manager applied are pruned when removed
